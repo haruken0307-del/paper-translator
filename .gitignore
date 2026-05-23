@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg
+*.egg-info/
+.eggs/
+dist/
+build/
+*.spec
+
+# PyInstaller
+*.manifest
+# spec ファイルは管理対象（除外しない）
+!paper_translator.spec
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Tests
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Bundled binaries (download via build script)
+bundle/pandoc/
+bundle/wkhtmltopdf/
+
+# Output artifacts
+output/
+*.log
+
+# Test output (大量の画像・MD)
+tests/stub_out*/
+tests/out_figures/
+tests/fixtures/*.pdf

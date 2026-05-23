@@ -1,0 +1,20 @@
+<style>
+  /* タイトルページ用追加スタイル（pandoc生成の<h1>を置き換え） */
+  body > h1:first-of-type {
+    display: none;
+  }
+  .title-block .title-h1 {
+    font-size: 17pt;
+    font-weight: bold;
+    color: #1a3a5c;
+    line-height: 1.5;
+    margin-bottom: 8px;
+  }
+</style>
+<div class="title-block">
+  <div class="title-h1">{{TITLE_JA}}</div>
+  <div class="en-title">{{TITLE_EN}}</div>
+  <div class="meta">
+    {{META_BLOCK}}
+  </div>
+</div>
