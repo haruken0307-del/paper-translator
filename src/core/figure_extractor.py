@@ -32,9 +32,9 @@ WHITE_ROW_RATIO = 0.92      # この割合以上が白 = 空白行
 # 本文中の "Figure 2 summarizes..." のような参照は除外する
 CAPTION_RE = re.compile(
     r"^\s*(?:"
-    r"Fig\.?\s+(\d+)\s*(?:[\.:]\s*|\s+[A-Z])"   # "Fig. 1 X..." / "Fig. 1. X" / "Fig 1: X"
+    r"Fig\.?\s+(\d+)\s*(?:[\.:]\s*|\s+[A-Z])"        # "Fig. 1 X..." / "Fig. 1. X" / "Fig 1: X"
     r"|"
-    r"Figure\s+(\d+)\s*[\.:]\s*[A-Z]"           # "Figure 1: X" / "Figure 1. X" のみ
+    r"Figure\s+(\d+)\s*(?:[\.:]\s*|\s+[A-Z])"         # "Figure 1: X" / "FIGURE 1 Title"（コロン任意）
     r")",
     re.IGNORECASE
 )

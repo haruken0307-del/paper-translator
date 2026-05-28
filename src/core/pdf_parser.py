@@ -52,9 +52,9 @@ NUMBERED_HEADING_RE = re.compile(
 # "Fig. 1 X" / "Fig 1: X" / "Figure 1: X" のみ。本文中の "Figure 1 shows..." は除外
 CAPTION_RE = re.compile(
     r"^\s*(?:"
-    r"Fig\.?\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"
+    r"Fig\.?\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"            # "Fig. 1 X" / "Fig 1: X"
     r"|"
-    r"Figure\s+\d+\s*[\.:]\s*[A-Z]"
+    r"Figure\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"             # "Figure 1: X" / "FIGURE 1 Title"
     r"|"
     r"Table\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"
     r")",
@@ -398,6 +398,9 @@ def extract_blocks(
     # 参考文献ブロックを統合・再分割
     result = merge_references(result)
 
+    # 隣接する paragraph ブロックを段落単位に統合（翻訳品質向上）
+    result = merge_paragraph_blocks(result)
+
     return result
 
 
@@ -541,6 +544,67 @@ def detect_tables(doc: fitz.Document, blocks: list[Block]) -> list[Block]:
 # ============================================================
 # 参考文献マージ
 # ============================================================
+
+def merge_paragraph_blocks(blocks: list[Block]) -> list[Block]:
+    """
+    隣接する paragraph ブロックを段落単位に統合。
+    pymupdf が 1行=1ブロックで返す場合に翻訳品質を改善。
+
+    マージ条件（全て満たす場合）:
+    - 同じページ・同じカラム (col)
+    - 両方 paragraph
+    - y ギャップ（底端→上端）が 10pt 以内
+    """
+    if not blocks:
+        return blocks
+
+    result: list[Block] = []
+    i = 0
+    while i < len(blocks):
+        b = blocks[i]
+        if b.kind != "paragraph":
+            result.append(b)
+            i += 1
+            continue
+
+        merged_parts: list[str] = [b.text.strip()]
+        merged_bbox = list(b.bbox)   # [x0, y0, x1, y1]
+        j = i + 1
+
+        while j < len(blocks):
+            nb = blocks[j]
+            if (nb.kind != "paragraph"
+                    or nb.page != b.page
+                    or nb.col != b.col):
+                break
+            gap = nb.bbox[1] - merged_bbox[3]   # 次ブロック上端 - 現ブロック下端
+            if gap > 10:
+                break
+            merged_parts.append(nb.text.strip())
+            merged_bbox[2] = max(merged_bbox[2], nb.bbox[2])
+            merged_bbox[3] = nb.bbox[3]
+            j += 1
+
+        # ハイフン改行結合 → 改行をスペースに変換
+        combined = "\n".join(merged_parts)
+        combined = re.sub(r"(\w)-\n(\w)", r"\1\2", combined)
+        combined = re.sub(r"\n", " ", combined)
+        combined = re.sub(r" {2,}", " ", combined)
+
+        result.append(Block(
+            kind=b.kind,
+            text=combined,
+            page=b.page,
+            font_size=b.font_size,
+            bbox=tuple(merged_bbox),
+            level=b.level,
+            section_number=b.section_number,
+            col=b.col,
+        ))
+        i = j
+
+    return result
+
 
 def merge_references(blocks: list[Block]) -> list[Block]:
     """
