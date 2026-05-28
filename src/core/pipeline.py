@@ -127,8 +127,8 @@ def translate_paper(
         translator = DeepLTranslator(api_key)
 
     # 翻訳対象テキストを収集
-    # paragraph / heading / caption / reference の text を翻訳。表は数値中心なので翻訳不要。
-    translatable_kinds = ("paragraph", "heading", "caption", "reference")
+    # paragraph / heading / caption の text を翻訳。reference は英語のまま出力、table は画像。
+    translatable_kinds = ("paragraph", "heading", "caption")
     translatable_blocks = [b for b in blocks if b.kind in translatable_kinds]
     texts_to_translate = [b.text for b in translatable_blocks]
 

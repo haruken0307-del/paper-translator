@@ -363,11 +363,22 @@ def extract_blocks(
 
             # 参考文献セクション検出
             t_clean = text.strip()
-            if kind == "heading" and re.match(r"^(References|Bibliography|参考文献)\s*$", t_clean, re.IGNORECASE):
+            # スペース区切り "R E F E R E N C E S" も正規化して検出
+            t_nospace = re.sub(r"\s+", "", t_clean).upper()
+            is_references_heading = (
+                kind == "heading"
+                and (
+                    re.match(r"^(References|Bibliography|参考文献)\s*$", t_clean, re.IGNORECASE)
+                    or t_nospace in ("REFERENCES", "BIBLIOGRAPHY")
+                )
+            )
+            if is_references_heading:
                 in_references = True
+                # スペース区切りを正規化して出力
+                display_text = "References" if t_nospace == "REFERENCES" else ("Bibliography" if t_nospace == "BIBLIOGRAPHY" else t_clean)
                 result.append(Block(
                     kind="heading",
-                    text=t_clean,
+                    text=display_text,
                     page=pg_idx,
                     font_size=font_size,
                     bbox=bbox,
@@ -711,10 +722,10 @@ def extract_metadata(doc: fitz.Document, blocks: list[Block]) -> PaperMeta:
                     break
             break
 
-    # 年
-    year_match = re.search(r"\b(19|20)\d{2}\b", full_text)
-    if year_match:
-        meta.year = year_match.group(0)
+    # 年 — 最初の年ではなく最大値を採用（"2012年 初植込み" → 2024 出版年を優先）
+    year_candidates = re.findall(r"\b((?:19|20)\d{2})\b", full_text)
+    if year_candidates:
+        meta.year = max(year_candidates, key=int)
 
     return meta
 
