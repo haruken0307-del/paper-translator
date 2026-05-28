@@ -47,6 +47,7 @@ class FigureRef:
     page_index: int      # 0-indexed
     caption_y: float     # キャプション行の y0 (pt)
     caption_text: str    # キャプション本文
+    caption_x0: float = 0.0   # キャプションブロックの x0 (カラム判定用)
 
 
 @dataclass
@@ -110,6 +111,7 @@ def detect_figure_pages(doc: fitz.Document) -> list[FigureRef]:
                 page_index=pg_idx,
                 caption_y=y0,
                 caption_text=t,
+                caption_x0=x0,
             )
     # 番号順にソート
     return [seen_numbers[n] for n in sorted(seen_numbers.keys())]
@@ -181,6 +183,42 @@ def find_body_text_bottom(page: fitz.Page, header_y1_pt: float, caption_y_pt: fl
     return max(body_y1_list) if body_y1_list else None
 
 
+def find_body_text_top(
+    page: fitz.Page,
+    after_y_pt: float,
+    x0_min: float = 0.0,
+    x0_max: float | None = None,
+) -> float | None:
+    """
+    after_y_pt 以降に現れる「本文テキスト」の最初の y0 座標 (pt) を返す。
+    JACC スタイル（キャプション上端・図が中央・本文が下半分）の図クロップに使用。
+
+    x0_min / x0_max: 対象カラムのx範囲（2段組での誤検出防止）
+    """
+    if x0_max is None:
+        x0_max = page.rect.width
+    blocks = page.get_text("blocks")
+    candidates: list[float] = []
+    for b in blocks:
+        x0, y0, x1, y1, text, bno, btype = b
+        if btype != 0:
+            continue
+        if y0 <= after_y_pt:
+            continue
+        # 同じカラム内のブロックのみ
+        if x0 < x0_min or x0 > x0_max:
+            continue
+        t = text.strip()
+        lines = [l.strip() for l in t.split('\n') if l.strip()]
+        if not lines:
+            continue
+        avg_len = sum(len(l) for l in lines) / len(lines)
+        num_lines = len(lines)
+        if (avg_len >= 25 and num_lines >= 2) or avg_len >= 40:
+            candidates.append(y0)
+    return min(candidates) if candidates else None
+
+
 def get_header_y(page: fitz.Page) -> float:
     """ページヘッダー（雑誌名・ページ番号）の y 終端を返す"""
     blocks = page.get_text("blocks")
@@ -204,33 +242,68 @@ def crop_figure(
     """1つの図ページから図領域をトリミングして保存"""
     header_y1_pt = get_header_y(page)
     caption_y_pt = ref.caption_y
+    page_h = page.rect.height
 
-    # 図の上端: 本文テキストの終端 or ヘッダー直後
-    body_bottom = find_body_text_bottom(page, header_y1_pt, caption_y_pt)
-    if body_bottom is not None:
-        fig_top_pt = body_bottom + 5
+    # ── キャプション位置でレイアウトを判定 ──
+    # JACC スタイル: キャプション/タイトルがページ上部25%以内
+    #   → 図はキャプション直下〜本文テキスト開始前まで
+    # 従来スタイル: キャプションがページ中〜下部
+    #   → 図はヘッダー直後〜キャプション直前まで
+    if caption_y_pt < page_h * 0.25:
+        # ── JACC スタイル（キャプション上端・図が中央・本文下半分） ──
+        # キャプションの x0 を使って同カラムのみ検索
+        cap_x0 = ref.caption_x0
+        page_w = page.rect.width
+        # キャプションが左カラム (x0 < 半幅) か右カラムかで検索範囲を決定
+        # col_x_max: cap_x0 + 200pt で左カラム内に収める（右カラム x0≈260 を除外）
+        if cap_x0 < page_w / 2:
+            col_x_min = 0.0
+            col_x_max = cap_x0 + 200   # 左カラム幅の上限
+        else:
+            col_x_min = cap_x0 - 30
+            col_x_max = page_w
+
+        fig_top_pt = caption_y_pt          # キャプション行から始める
+        body_start = find_body_text_top(page, caption_y_pt + 20,
+                                        x0_min=col_x_min, x0_max=col_x_max)
+        if body_start is not None:
+            fig_bottom_pt = body_start - 5
+        else:
+            # 本文が見つからない → ページ下端80%までを図とみなす
+            fig_bottom_pt = page_h * 0.80
     else:
-        fig_top_pt = header_y1_pt + 2
+        # ── 従来スタイル（キャプション下端・図が上） ──
+        body_bottom = find_body_text_bottom(page, header_y1_pt, caption_y_pt)
+        if body_bottom is not None:
+            fig_top_pt = body_bottom + 5
+        else:
+            fig_top_pt = header_y1_pt + 2
 
-    # 図の下端: ピクセル行解析でキャプション直前を検出
-    mat_scan = fitz.Matrix(scan_scale, scan_scale)
-    pix_scan = page.get_pixmap(matrix=mat_scan, colorspace=fitz.csRGB)
+        # 図の下端: ピクセル行解析でキャプション直前を検出
+        mat_scan = fitz.Matrix(scan_scale, scan_scale)
+        pix_scan = page.get_pixmap(matrix=mat_scan, colorspace=fitz.csRGB)
 
-    header_row_px = int(header_y1_pt * scan_scale) + 5
-    caption_row_px = int(caption_y_pt * scan_scale) - 5
+        header_row_px = int(header_y1_pt * scan_scale) + 5
+        caption_row_px = int(caption_y_pt * scan_scale) - 5
 
-    ratios = pix_to_rows(pix_scan)
-    fig_end_px = find_fig_bottom_px(ratios, header_row_px, caption_row_px)
-    fig_bottom_pt = fig_end_px / scan_scale
+        ratios = pix_to_rows(pix_scan)
+        fig_end_px = find_fig_bottom_px(ratios, header_row_px, caption_row_px)
+        fig_bottom_pt = fig_end_px / scan_scale
 
-    # 安全装置: 不正な範囲をチェック
-    if fig_bottom_pt - fig_top_pt < 20:
-        # 図領域が小さすぎる → ヘッダー直後〜キャプション直前にフォールバック
-        fig_top_pt = header_y1_pt + 2
-        fig_bottom_pt = caption_y_pt - 4
+        # 安全装置: 不正な範囲をチェック
+        if fig_bottom_pt - fig_top_pt < 20:
+            fig_top_pt = header_y1_pt + 2
+            fig_bottom_pt = caption_y_pt - 4
 
     # 高解像度トリミング
-    clip = fitz.Rect(page.rect.x0, fig_top_pt, page.rect.x1, fig_bottom_pt)
+    # JACC スタイルの場合は x 方向もカラム範囲に制限
+    if caption_y_pt < page_h * 0.25:
+        clip_x0 = col_x_min
+        clip_x1 = col_x_max
+    else:
+        clip_x0 = page.rect.x0
+        clip_x1 = page.rect.x1
+    clip = fitz.Rect(clip_x0, fig_top_pt, clip_x1, fig_bottom_pt)
     mat_out = fitz.Matrix(output_scale, output_scale)
     pix_out = page.get_pixmap(matrix=mat_out, clip=clip, colorspace=fitz.csRGB)
 
