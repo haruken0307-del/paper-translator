@@ -27,8 +27,13 @@ def _clean_text(text: str) -> str:
     t = re.sub(r"[ \t]+", " ", t)
     # ハイフン改行 ("calibra-\ntion") を結合
     t = re.sub(r"(\w)-\n(\w)", r"\1\2", t)
-    # 行末の不要改行を1個に
-    t = re.sub(r"\n\s*\n+", "\n\n", t)
+    # 単一改行 → スペース（狭いカラムでの折り返し行を繋げる）
+    # ただし "- " で終わる行（ハイフン連結済み）はそのまま
+    t = re.sub(r"(?<!-)\n(?!\n)", " ", t)
+    # 複数連続スペースを1個に（上記置換後の後処理）
+    t = re.sub(r" {2,}", " ", t)
+    # 連続空行を1つにまとめる
+    t = re.sub(r"\n{2,}", "\n\n", t)
     return t
 
 
@@ -174,11 +179,12 @@ def build_markdown(
         fig_by_caption_page.setdefault(f.ref.page_index, []).append(f)
     inserted_fig_numbers: set[int] = set()
 
-    # 領域（表・コード）を (page, y) 順に並べてブロックと合流
+    # 領域（表・コード）を (page, col, y) 順に並べてブロックと合流
+    # 領域は col=0 として扱い、左カラムテキストと同じ順序ゾーンに挿入する
     region_items = []
     for r in regions or []:
         region_items.append({
-            "sort": (r.page_index, r.top_pt),
+            "sort": (r.page_index, 0, r.top_pt),
             "kind": "region",
             "data": r,
         })
@@ -186,7 +192,8 @@ def build_markdown(
     block_items = []
     for tb in translated_blocks:
         block_items.append({
-            "sort": (tb.original.page, tb.original.bbox[1]),
+            # col フィールドを使って2段組の読み順を保持（左カラム全体→右カラム全体）
+            "sort": (tb.original.page, tb.original.col, tb.original.bbox[1]),
             "kind": "block",
             "data": tb,
         })

@@ -36,6 +36,7 @@ class Block:
     level: int = 0                # heading のレベル (1=h1, 2=h2, ...)
     section_number: str = ""      # "1", "2.1", "A.1" など
     table_data: list[list[str]] | None = None  # tableブロックの場合のセル配列
+    col: int = 0                  # カラム番号 (0=左/全幅, 1=右列)
 
 
 # ============================================================
@@ -98,6 +99,92 @@ CONTACT_INFO_RE = re.compile(
 # ============================================================
 # ヘルパー
 # ============================================================
+
+def _detect_column_boundary(text_blocks: list[dict], page_width: float) -> float | None:
+    """
+    テキストブロックのx0分布から2段組の境界x座標を推定。
+    複数回出現するx0クラスターのみ考慮し、孤立したブロック（ページ番号等）を除外。
+    Returns:
+        境界x座標。1段組または検出失敗時は None。
+    """
+    from collections import Counter
+
+    # x0を10pt単位でグループ化してカウント
+    x0_rounded = [
+        round(b.get("bbox", [0, 0, 0, 0])[0] / 10) * 10
+        for b in text_blocks
+    ]
+    counts = Counter(x0_rounded)
+
+    # 2回以上出現するx0のみ残す（孤立ブロックを除外）
+    frequent_x0s = sorted(x0 for x0, cnt in counts.items() if cnt >= 2)
+    if len(frequent_x0s) < 2:
+        frequent_x0s = sorted(counts.keys())  # フォールバック: 全x0を使う
+    if len(frequent_x0s) < 2:
+        return None
+
+    # 最大ギャップを探す
+    gaps = [
+        (frequent_x0s[i + 1] - frequent_x0s[i],
+         (frequent_x0s[i] + frequent_x0s[i + 1]) / 2.0)
+        for i in range(len(frequent_x0s) - 1)
+    ]
+    max_gap_size, boundary = max(gaps)
+
+    # ギャップが100pt以上 かつ境界が15-85%の範囲にあれば2段組
+    if max_gap_size >= 100 and 0.15 * page_width < boundary < 0.85 * page_width:
+        return boundary
+    return None
+
+
+def _sort_column_aware(blocks_raw: list[dict], page_width: float) -> list[dict]:
+    """
+    2段組レイアウトを考慮したブロック並び替え。
+    - カラム境界を自動検出して (カラム番号, y) でソート
+      → 左カラム全体を先に、右カラム全体を後にする
+    - 1段組の場合: y順のみ
+    """
+    text_blocks = [b for b in blocks_raw if b.get("type", 0) == 0]
+    if not text_blocks:
+        return sorted(blocks_raw, key=lambda b: b.get("bbox", [0, 0, 0, 0])[1])
+
+    # ヘッダー/フッター領域（上下5%）を除いたブロックでカラム検出
+    all_ys = [b.get("bbox", [0, 0, 0, 0])[3] for b in text_blocks]
+    page_h_approx = max(all_ys) if all_ys else 1.0
+    main_blocks = [
+        b for b in text_blocks
+        if b.get("bbox", [0, 0, 0, 0])[1] > page_h_approx * 0.05
+        and b.get("bbox", [0, 0, 0, 0])[3] < page_h_approx * 0.97
+    ]
+
+    boundary = _detect_column_boundary(main_blocks or text_blocks, page_width)
+
+    if boundary is None:
+        # 1段組: y順
+        return sorted(blocks_raw, key=lambda b: b.get("bbox", [0, 0, 0, 0])[1])
+
+    def col_key(b: dict) -> tuple[int, float]:
+        bbox = b.get("bbox", [0, 0, 0, 0])
+        x0, y0 = bbox[0], bbox[1]
+        col = 0 if x0 < boundary else 1
+        return (col, y0)
+
+    return sorted(blocks_raw, key=col_key)
+
+
+def _is_rotated_watermark(text: str) -> bool:
+    """
+    縦書き著作権表示など、文字が1つずつスペース区切りになったテキストを検出。
+    例: 'ª 2 0 2 4 B Y E A M E R I C A N ...'
+    """
+    t = text.strip()
+    if len(t) < 20:
+        return False
+    # 文字列の半分以上が "X " パターン（1文字+スペース）なら縦書き候補
+    spaced = sum(1 for i in range(0, len(t) - 1, 2) if t[i] != ' ' and (i + 1 >= len(t) or t[i + 1] == ' '))
+    ratio = spaced / max(1, len(t) // 2)
+    return ratio > 0.6
+
 
 def is_header_or_footer(text: str, y0: float, page_height: float) -> bool:
     """ページヘッダー・フッターらしいか判定"""
@@ -216,13 +303,14 @@ def extract_blocks(
 
     # まず本文フォントサイズ(中央値)を推定
     all_sizes: list[float] = []
-    page_data: list[tuple[int, float, list[dict]]] = []
+    page_data: list[tuple[int, float, float, list[dict]]] = []
     for pg_idx in range(len(doc)):
         page = doc[pg_idx]
         page_h = page.rect.height
+        page_w = page.rect.width
         tdict = page.get_text("dict")
         blocks_raw = tdict.get("blocks", [])
-        page_data.append((pg_idx, page_h, blocks_raw))
+        page_data.append((pg_idx, page_h, page_w, blocks_raw))
         for blk in blocks_raw:
             if blk.get("type", 0) != 0:
                 continue
@@ -238,9 +326,14 @@ def extract_blocks(
     result: list[Block] = []
     in_references = False
 
-    for pg_idx, page_h, blocks_raw in page_data:
-        # y順にソート
-        sorted_blocks = sorted(blocks_raw, key=lambda b: b.get("bbox", [0, 0, 0, 0])[1])
+    for pg_idx, page_h, page_w, blocks_raw in page_data:
+        # カラムを考慮した並び替え（2段組対応）
+        sorted_blocks = _sort_column_aware(blocks_raw, page_w)
+
+        # このページのカラム境界を取得（col フィールドに保存するため）
+        text_blocks_raw = [b for b in blocks_raw if b.get("type", 0) == 0]
+        col_boundary = _detect_column_boundary(text_blocks_raw, page_w)
+
         for blk in sorted_blocks:
             if blk.get("type", 0) != 0:
                 continue
@@ -250,10 +343,19 @@ def extract_blocks(
                 continue
             if is_header_or_footer(text, bbox[1], page_h):
                 continue
+            # 縦書き著作権ウォーターマーク除外
+            if _is_rotated_watermark(text):
+                continue
 
             # 図内のラベル・軸ラベル・凡例などを除外
             if is_in_figure_region(pg_idx, bbox):
                 continue
+
+            # カラム番号を決定
+            if col_boundary is not None:
+                blk_col = 0 if bbox[0] < col_boundary else 1
+            else:
+                blk_col = 0
 
             kind, level, section_num = classify_block(
                 text, font_size, is_bold, body_font_size, bbox
@@ -271,6 +373,7 @@ def extract_blocks(
                     bbox=bbox,
                     level=1,
                     section_number="",
+                    col=blk_col,
                 ))
                 continue
 
@@ -286,6 +389,7 @@ def extract_blocks(
                 bbox=bbox,
                 level=level,
                 section_number=section_num,
+                col=blk_col,
             ))
 
     # 表は figure_extractor.extract_tables_and_code() で画像化するため、
