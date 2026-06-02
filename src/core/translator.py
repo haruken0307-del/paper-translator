@@ -206,6 +206,87 @@ class DeepLTranslator:
 
 
 # ============================================================
+# Claude (Anthropic) 翻訳
+# ============================================================
+
+CLAUDE_BATCH_SIZE = 20  # 1リクエストあたりのテキスト数（コンテキスト節約）
+CLAUDE_MODEL = "claude-haiku-4-5"  # 翻訳用途: 速く安い
+
+
+class ClaudeTranslator:
+    """Anthropic Claude API を使った英→日本語翻訳。DeepL不要。"""
+
+    SYSTEM_PROMPT = (
+        "You are a professional medical/scientific paper translator. "
+        "Translate the given numbered English texts into natural Japanese. "
+        "Rules:\n"
+        "- Keep the same number prefix (1., 2., ...)\n"
+        "- Preserve technical terms, drug names, abbreviations (LP, ICD, ATP, etc.) in parentheses after Japanese\n"
+        "- Do NOT add explanations or comments\n"
+        "- Translate only; output ONLY the numbered Japanese lines\n"
+        "- Keep section headings concise"
+    )
+
+    def __init__(self, api_key: str, model: str = CLAUDE_MODEL):
+        import anthropic as _anthropic
+        self._client = _anthropic.Anthropic(api_key=api_key)
+        self.model = model
+
+    def translate_texts(
+        self,
+        texts: list[str],
+        progress_callback: ProgressCallback | None = None,
+    ) -> list[str]:
+        results: list[str] = []
+        total = len(texts)
+        done = 0
+
+        for batch_start in range(0, total, CLAUDE_BATCH_SIZE):
+            batch = texts[batch_start: batch_start + CLAUDE_BATCH_SIZE]
+            translated = self._translate_batch(batch)
+            results.extend(translated)
+            done += len(batch)
+            if progress_callback:
+                progress_callback(done, total, f"翻訳中 ({done}/{total})")
+
+        return results
+
+    def _translate_batch(self, texts: list[str]) -> list[str]:
+        """番号付きリストで送って番号付きリストで受け取る"""
+        numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
+        message = self._client.messages.create(
+            model=self.model,
+            max_tokens=4096,
+            system=self.SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": f"Translate:\n{numbered}"}],
+        )
+        raw = message.content[0].text.strip()
+        return self._parse_numbered(raw, len(texts))
+
+    @staticmethod
+    def _parse_numbered(raw: str, expected: int) -> list[str]:
+        """番号付きリストをパースして翻訳テキストのリストを返す"""
+        import re
+        lines = raw.splitlines()
+        results: dict[int, list[str]] = {}
+        current_num: int | None = None
+
+        for line in lines:
+            m = re.match(r'^(\d+)\.\s+(.*)', line)
+            if m:
+                current_num = int(m.group(1))
+                results[current_num] = [m.group(2)]
+            elif current_num is not None and line.strip():
+                results[current_num].append(line.strip())
+
+        out: list[str] = []
+        for i in range(1, expected + 1):
+            parts = results.get(i, [""])
+            out.append(" ".join(parts).strip())
+        return out
+
+
+# ============================================================
 # CLI
 # ============================================================
 
