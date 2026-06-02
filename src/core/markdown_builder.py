@@ -274,18 +274,17 @@ def build_markdown(
                     lines.append("")
 
         elif b.kind == "reference":
-            # 番号付きリスト形式で出力
-            # 既に "N. Author..." 形式ならそのまま、そうでなければカウンタで番号付け
+            # 番号付きリスト形式で出力（エントリ間に空行を入れて視認性向上）
             m_num = re.match(r'^(\d+)\.\s+', text)
             if m_num:
                 ref_n = m_num.group(1)
                 ref_body = text[m_num.end():]
                 lines.append(f'<a id="ref{ref_n}"></a>**{ref_n}.** {ref_body}')
             else:
-                # フォールバック: 連番で出力
                 _ref_counter[0] += 1
                 n = _ref_counter[0]
                 lines.append(f'<a id="ref{n}"></a>**{n}.** {text}')
+            lines.append("")  # エントリ間の空行（Markdown段落区切り）
 
         else:  # paragraph
             lines.append("")
