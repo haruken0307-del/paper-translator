@@ -52,11 +52,11 @@ NUMBERED_HEADING_RE = re.compile(
 # "Fig. 1 X" / "Fig 1: X" / "Figure 1: X" のみ。本文中の "Figure 1 shows..." は除外
 CAPTION_RE = re.compile(
     r"^\s*(?:"
-    r"Fig\.?\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"            # "Fig. 1 X" / "Fig 1: X"
+    r"Fig\.?\s+\d+\s*(?:[\.:]\s*|\s+[A-Z(])"            # "Fig. 1 X" / "Fig 1: X" / "Fig 1 (A)..."
     r"|"
-    r"Figure\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"             # "Figure 1: X" / "FIGURE 1 Title"
+    r"Figure\s+\d+\s*(?:[\.:]\s*|\s+[A-Z(])"             # "Figure 1: X" / "FIGURE 1 Title" / "Figure 3 (A)..."
     r"|"
-    r"Table\s+\d+\s*(?:[\.:]\s*|\s+[A-Z])"
+    r"Table\s+\d+\s*(?:[\.:]\s*|\s+[A-Z(])"
     r")",
     re.IGNORECASE
 )
@@ -388,8 +388,8 @@ def extract_blocks(
                 ))
                 continue
 
-            if in_references and kind == "paragraph":
-                # 参考文献エントリとして扱う
+            if in_references and kind in ("paragraph", "heading"):
+                # 参考文献セクション内は見出し誤検出（"5. Kirkfeldt RE..."等）も含めて reference に
                 kind = "reference"
 
             result.append(Block(
@@ -619,8 +619,10 @@ def merge_paragraph_blocks(blocks: list[Block]) -> list[Block]:
 
 def merge_references(blocks: list[Block]) -> list[Block]:
     """
-    references ブロック群を統合して、著者-年パターンで再分割する。
-    PDFのレイアウトで1エントリが複数ブロックに分かれる問題を解消。
+    references ブロック群を統合して再分割する。
+    優先順位:
+      1. 番号付き参考文献 "N. Author..." パターン（JACC等）
+      2. 著者-年パターン "Smith J, Doe K (2024)."（APA形式等）
     """
     ref_indices = [i for i, b in enumerate(blocks) if b.kind == "reference"]
     if not ref_indices:
@@ -630,27 +632,43 @@ def merge_references(blocks: list[Block]) -> list[Block]:
     ref_texts = []
     for i in ref_indices:
         t = blocks[i].text.strip()
-        # ハイフン改行を結合
         t = re.sub(r"(\w)-\n(\w)", r"\1\2", t)
-        # 改行 → スペース
         t = re.sub(r"\s+", " ", t)
         if t:
             ref_texts.append(t)
     combined = " ".join(ref_texts)
 
-    # 著者-年パターンで境界を見つけて再分割
-    # 各 match の開始位置がエントリ開始
+    # ── 方法1: 番号付き参考文献 "N. Author..." で分割 ──
+    # 先頭 or スペース後に 1-3桁数字 + ". " + 大文字 が来るパターン
+    numbered_split = re.split(r'(?:(?<=\s)|^)(\d{1,3})\.\s+(?=[A-Za-z])', combined)
+    # re.split with group returns: [before_first, num1, text1, num2, text2, ...]
     entries: list[str] = []
-    matches = list(REF_ENTRY_START_RE.finditer(combined))
-    if not matches:
-        return blocks  # パターンが見つからない → 何もしない
+    if len(numbered_split) >= 3:
+        # 番号付きエントリが見つかった
+        # numbered_split[0] は先頭の不要テキスト（空か数字なし部分）
+        i = 1
+        while i + 1 < len(numbered_split):
+            num = numbered_split[i]
+            text = numbered_split[i + 1].strip()
+            if text:
+                # 末尾の ". <次の番号>" を除去（分割残り）
+                text = re.sub(r'\s+\d{1,3}\.\s*$', '', text).strip()
+                entry = f"{num}. {text}"
+                if len(entry) > 15:
+                    entries.append(entry)
+            i += 2
 
-    for i, m in enumerate(matches):
-        start = m.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(combined)
-        entry = combined[start:end].strip().rstrip(".") + "."
-        if len(entry) > 30:  # ノイズ除去
-            entries.append(entry)
+    # ── 方法2: 著者-年パターン（エントリが見つからない場合のフォールバック） ──
+    if not entries:
+        matches = list(REF_ENTRY_START_RE.finditer(combined))
+        if not matches:
+            return blocks
+        for i, m in enumerate(matches):
+            start = m.start()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(combined)
+            entry = combined[start:end].strip().rstrip(".") + "."
+            if len(entry) > 30:
+                entries.append(entry)
 
     if not entries:
         return blocks
