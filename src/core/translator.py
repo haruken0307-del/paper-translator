@@ -206,6 +206,75 @@ class DeepLTranslator:
 
 
 # ============================================================
+# Google 翻訳（無料・APIキー不要）
+# ============================================================
+
+GOOGLE_MAX_CHARS = 4500   # Google Translate の1リクエスト上限（5000の安全マージン）
+GOOGLE_REQUEST_DELAY = 0.5  # レート制限回避のウェイト（秒）
+
+
+class GoogleFreeTranslator:
+    """
+    deep-translator 経由で Google Translate を使用。
+    APIキー不要・完全無料。1テキスト単位で送信してレート制限を回避。
+    """
+
+    def __init__(self, source: str = "en", target: str = "ja"):
+        try:
+            from deep_translator import GoogleTranslator as _GT
+        except ImportError:
+            raise ImportError("deep-translator が必要です: pip install deep-translator")
+        self._GT = _GT
+        self.source = source
+        self.target = target
+
+    def translate_texts(
+        self,
+        texts: list[str],
+        progress_callback: ProgressCallback | None = None,
+    ) -> list[str]:
+        results: list[str] = []
+        total = len(texts)
+
+        for i, text in enumerate(texts):
+            translated = self._translate_one(text)
+            results.append(translated)
+            if progress_callback:
+                progress_callback(i + 1, total, f"翻訳中 ({i+1}/{total})")
+            if i < total - 1:
+                time.sleep(GOOGLE_REQUEST_DELAY)
+
+        return results
+
+    def _translate_one(self, text: str) -> str:
+        """1テキストを翻訳。文字数超過時は分割して結合。"""
+        if not text.strip():
+            return text
+
+        # 5000字以内なら一発で翻訳
+        if len(text) <= GOOGLE_MAX_CHARS:
+            try:
+                return self._GT(source=self.source, target=self.target).translate(text)
+            except Exception:
+                return text  # エラーは原文のまま
+
+        # 超長文は段落（\n\n）で分割して個別翻訳後に結合
+        paragraphs = text.split("\n\n")
+        translated_parts: list[str] = []
+        for para in paragraphs:
+            if para.strip():
+                try:
+                    t = self._GT(source=self.source, target=self.target).translate(para[:GOOGLE_MAX_CHARS])
+                    translated_parts.append(t)
+                except Exception:
+                    translated_parts.append(para)
+                time.sleep(GOOGLE_REQUEST_DELAY)
+            else:
+                translated_parts.append("")
+        return "\n\n".join(translated_parts)
+
+
+# ============================================================
 # Claude (Anthropic) 翻訳
 # ============================================================
 

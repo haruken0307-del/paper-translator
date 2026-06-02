@@ -29,7 +29,7 @@ from .figure_extractor import (
     CroppedFigure,
     CroppedRegion,
 )
-from .translator import DeepLTranslator, StubTranslator, ClaudeTranslator
+from .translator import DeepLTranslator, StubTranslator, ClaudeTranslator, GoogleFreeTranslator
 from .markdown_builder import build_markdown, TranslatedBlock
 from .pdf_renderer import render_pdf
 
@@ -69,6 +69,7 @@ def translate_paper(
     stub_translate: bool = False,
     translation_cache: Path | None = None,
     claude_api_key: str | None = None,
+    use_google: bool = False,
 ) -> PipelineResult:
     """
     PDF論文を翻訳して MD + PDF + 図 を出力する。
@@ -124,11 +125,13 @@ def translate_paper(
     # ── ステージ3: 翻訳 ──
     if stub_translate:
         translator = StubTranslator(prefix="[JA] ")
+    elif use_google:
+        translator = GoogleFreeTranslator()
     elif claude_api_key:
         translator = ClaudeTranslator(api_key=claude_api_key)
     else:
         if not api_key:
-            raise ValueError("DeepL APIキーが必要です（--api-key / --claude-key / --stub）")
+            raise ValueError("DeepL APIキーが必要です（--api-key / --claude-key / --google / --stub）")
         translator = DeepLTranslator(api_key)
 
     # 翻訳対象テキストを収集
@@ -274,14 +277,16 @@ def main():
     parser.add_argument("--stub", action="store_true", help="DeepLを呼ばずスタブ翻訳でパイプライン構造を検証")
     parser.add_argument("--claude-key", type=str, default=None,
                         help="Anthropic API キー（DeepL代替）。未指定なら環境変数 ANTHROPIC_API_KEY を使用")
+    parser.add_argument("--google", action="store_true",
+                        help="Google翻訳を使用（無料・APIキー不要）")
     parser.add_argument("--cache", type=Path, default=None,
                         help="翻訳キャッシュJSONファイル。初回: DeepL翻訳結果を保存。次回以降: 同じ入力なら再利用。")
     args = parser.parse_args()
 
     api_key = args.api_key or os.environ.get("DEEPL_API_KEY")
     claude_key = args.claude_key or os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key and not claude_key and not args.stub:
-        print("エラー: APIキーが必要です（--api-key / --claude-key または環境変数 DEEPL_API_KEY / ANTHROPIC_API_KEY、または --stub）",
+    if not api_key and not claude_key and not args.stub and not args.google:
+        print("エラー: APIキーが必要です（--api-key / --claude-key / --google または --stub）",
               file=sys.stderr)
         sys.exit(1)
 
@@ -294,6 +299,7 @@ def main():
         stub_translate=args.stub,
         translation_cache=args.cache,
         claude_api_key=claude_key,
+        use_google=args.google,
     )
 
     print(f"\n=== 完了 ===")
