@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +67,7 @@ def translate_paper(
     progress_callback: ProgressCallback | None = None,
     skip_pdf_render: bool = False,
     stub_translate: bool = False,
+    translation_cache: Path | None = None,
 ) -> PipelineResult:
     """
     PDF論文を翻訳して MD + PDF + 図 を出力する。
@@ -139,10 +141,37 @@ def translate_paper(
 
     _stage(progress_callback, f"翻訳開始 ({len(texts_to_translate)}件)", 0, len(texts_to_translate))
 
-    def tr_progress(done, total, label):
-        _stage(progress_callback, f"翻訳: {label}", done, total)
-
-    translated_all = translator.translate_texts(texts_to_translate, progress_callback=tr_progress)
+    # ── キャッシュ確認 ──
+    cache_path = Path(translation_cache) if translation_cache else None
+    if cache_path and cache_path.exists() and not stub_translate:
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                cached = json.load(f)
+            if cached.get("source_texts") == texts_to_translate:
+                _stage(progress_callback, "翻訳: キャッシュから読み込み")
+                translated_all = cached["translated_texts"]
+            else:
+                _stage(progress_callback, "翻訳: キャッシュ不一致 → DeepL 再翻訳")
+                cache_path = cache_path  # 上書き保存
+                cached = None
+                def tr_progress(done, total, label):
+                    _stage(progress_callback, f"翻訳: {label}", done, total)
+                translated_all = translator.translate_texts(texts_to_translate, progress_callback=tr_progress)
+                with open(cache_path, "w", encoding="utf-8") as f:
+                    json.dump({"source_texts": texts_to_translate, "translated_texts": translated_all}, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            _stage(progress_callback, f"翻訳: キャッシュ読み込み失敗 ({e}) → DeepL")
+            def tr_progress(done, total, label):
+                _stage(progress_callback, f"翻訳: {label}", done, total)
+            translated_all = translator.translate_texts(texts_to_translate, progress_callback=tr_progress)
+    else:
+        def tr_progress(done, total, label):
+            _stage(progress_callback, f"翻訳: {label}", done, total)
+        translated_all = translator.translate_texts(texts_to_translate, progress_callback=tr_progress)
+        # キャッシュ保存（DeepL 実翻訳のみ、stub 不可）
+        if cache_path and not stub_translate:
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump({"source_texts": texts_to_translate, "translated_texts": translated_all}, f, ensure_ascii=False, indent=2)
 
     # タイトル翻訳を分離
     if title_en:
@@ -240,6 +269,8 @@ def main():
     parser.add_argument("--api-key", type=str, default=None, help="DeepL APIキー（未指定なら環境変数 DEEPL_API_KEY を使用）")
     parser.add_argument("--no-pdf", action="store_true", help="PDF生成をスキップ（MDのみ）")
     parser.add_argument("--stub", action="store_true", help="DeepLを呼ばずスタブ翻訳でパイプライン構造を検証")
+    parser.add_argument("--cache", type=Path, default=None,
+                        help="翻訳キャッシュJSONファイル。初回: DeepL翻訳結果を保存。次回以降: 同じ入力なら再利用。")
     args = parser.parse_args()
 
     api_key = args.api_key or os.environ.get("DEEPL_API_KEY")
@@ -254,6 +285,7 @@ def main():
         progress_callback=_cli_progress,
         skip_pdf_render=args.no_pdf,
         stub_translate=args.stub,
+        translation_cache=args.cache,
     )
 
     print(f"\n=== 完了 ===")
