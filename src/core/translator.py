@@ -246,32 +246,56 @@ class GoogleFreeTranslator:
 
         return results
 
+    @staticmethod
+    def _normalize(text: str) -> str:
+        """PDF合字（ﬁ/ﬂ等）を通常文字に変換してGoogle翻訳の誤認識を防ぐ"""
+        return (text
+                .replace('ﬀ', 'ff').replace('ﬁ', 'fi')
+                .replace('ﬂ', 'fl').replace('ﬃ', 'ffi')
+                .replace('ﬄ', 'ffl').replace('–', '-')
+                .replace('—', '--'))
+
+    def _split_chunks(self, text: str) -> list[str]:
+        """テキストを GOOGLE_MAX_CHARS 以内のチャンクに分割（文境界優先）"""
+        chunks: list[str] = []
+        remaining = text.strip()
+        while remaining:
+            if len(remaining) <= GOOGLE_MAX_CHARS:
+                chunks.append(remaining)
+                break
+            # 4500字以内の最後の '. ' または '。' で区切る
+            cut = max(
+                remaining.rfind('. ', 0, GOOGLE_MAX_CHARS),
+                remaining.rfind('。', 0, GOOGLE_MAX_CHARS),
+            )
+            if cut <= 0:
+                cut = GOOGLE_MAX_CHARS  # 文境界が見つからない場合は強制分割
+            else:
+                cut += 1  # 句点を含めて分割
+            chunks.append(remaining[:cut].strip())
+            remaining = remaining[cut:].strip()
+            if remaining and chunks:
+                time.sleep(GOOGLE_REQUEST_DELAY)
+        return [c for c in chunks if c]
+
     def _translate_one(self, text: str) -> str:
-        """1テキストを翻訳。文字数超過時は分割して結合。"""
+        """1テキストを翻訳。4500字超は文境界でチャンク分割して順に翻訳。"""
         if not text.strip():
             return text
 
-        # 5000字以内なら一発で翻訳
-        if len(text) <= GOOGLE_MAX_CHARS:
-            try:
-                return self._GT(source=self.source, target=self.target).translate(text)
-            except Exception:
-                return text  # エラーは原文のまま
+        text = self._normalize(text)
 
-        # 超長文は段落（\n\n）で分割して個別翻訳後に結合
-        paragraphs = text.split("\n\n")
+        chunks = self._split_chunks(text)
         translated_parts: list[str] = []
-        for para in paragraphs:
-            if para.strip():
-                try:
-                    t = self._GT(source=self.source, target=self.target).translate(para[:GOOGLE_MAX_CHARS])
-                    translated_parts.append(t)
-                except Exception:
-                    translated_parts.append(para)
+        for idx, chunk in enumerate(chunks):
+            try:
+                t = self._GT(source=self.source, target=self.target).translate(chunk)
+                translated_parts.append(t)
+            except Exception:
+                translated_parts.append(chunk)  # 失敗時は原文を保持
+            if idx < len(chunks) - 1:
                 time.sleep(GOOGLE_REQUEST_DELAY)
-            else:
-                translated_parts.append("")
-        return "\n\n".join(translated_parts)
+        return ' '.join(translated_parts)
 
 
 # ============================================================
