@@ -445,38 +445,47 @@ def detect_table_regions(doc: fitz.Document) -> list[dict]:
 
             tnum = int(m.group(1))
             cap_bbox = cap_blk.get("bbox", (0, 0, 0, 0))
-            cap_top = cap_bbox[1]
 
-            # キャプション直後の表行を探す
-            row_bboxes = [cap_bbox]
+            # ── 表範囲を探索 ──
+            # キャプション以降を走査し、次のTable/Figureキャプションまたは
+            # 明らかな本文段落（長文1行・幅広ブロック）が来たら終了。
+            table_bboxes = [cap_bbox]
+            next_caption_re = re.compile(r"^\s*(Table|Figure|Fig\.?)\s+\d+", re.IGNORECASE)
+            page_w = page.rect.width
+
             for j in range(i + 1, len(blocks_raw)):
                 blk = blocks_raw[j]
                 bbox = blk.get("bbox", (0, 0, 0, 0))
-                # キャプションの後でないと無効
-                if bbox[1] < cap_bbox[3]:
+                if bbox[1] < cap_bbox[3] - 2:
                     continue
-                # 表行らしいか判定
-                lines = []
+
+                blk_lines = []
                 for line in blk.get("lines", []):
                     cell = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
                     if cell:
-                        lines.append(cell)
-                # 短い行が複数 → 表行
-                if len(lines) >= 2 and sum(len(l) for l in lines) / len(lines) <= 25:
-                    row_bboxes.append(bbox)
-                else:
-                    # 表行でない要素 → 終了
-                    if len(row_bboxes) >= 2:
-                        break
+                        blk_lines.append(cell)
+                blk_text = " ".join(blk_lines).strip()
 
-            if len(row_bboxes) < 2:
+                # 次の表/図のキャプション → 終了
+                if next_caption_re.match(blk_text):
+                    break
+
+                # 長い1行 + ブロック幅がページ幅の60%超 → 本文段落 → 終了
+                if (len(blk_lines) == 1
+                        and len(blk_text) > 120
+                        and (bbox[2] - bbox[0]) > page_w * 0.6):
+                    break
+
+                table_bboxes.append(bbox)
+
+            if len(table_bboxes) < 2:
                 continue
 
-            # 全行のbboxを統合
-            x0 = min(b[0] for b in row_bboxes)
-            y0 = min(b[1] for b in row_bboxes)
-            x1 = max(b[2] for b in row_bboxes)
-            y1 = max(b[3] for b in row_bboxes)
+            # 表全体の bounding box（x1 はページ端まで広げて Rationale 列等を包含）
+            x0 = min(b[0] for b in table_bboxes)
+            y0 = min(b[1] for b in table_bboxes)
+            x1 = page.rect.x1
+            y1 = max(b[3] for b in table_bboxes)
 
             regions.append({
                 "page_index": pg_idx,
