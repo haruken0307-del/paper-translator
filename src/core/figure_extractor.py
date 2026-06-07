@@ -279,16 +279,30 @@ def crop_figure(
         else:
             fig_top_pt = header_y1_pt + 2
 
-        # 図の下端: ピクセル行解析でキャプション直前を検出
-        mat_scan = fitz.Matrix(scan_scale, scan_scale)
-        pix_scan = page.get_pixmap(matrix=mat_scan, colorspace=fitz.csRGB)
+        # 図の下端: まずPDF構造上の IMAGE ブロック bbox を優先使用。
+        # 白スペースを挟む2段構成図でもピクセル解析より正確。
+        blocks_dict = page.get_text("dict")["blocks"]
+        image_bottoms: list[float] = []
+        for b in blocks_dict:
+            if b.get("type") == 1:  # image block
+                bbox = b.get("bbox", (0, 0, 0, 0))
+                # fig_top_pt〜caption_y_pt の間にある画像のみ対象
+                if bbox[1] >= fig_top_pt - 10 and bbox[3] <= caption_y_pt + 5:
+                    image_bottoms.append(bbox[3])
 
-        header_row_px = int(header_y1_pt * scan_scale) + 5
-        caption_row_px = int(caption_y_pt * scan_scale) - 5
+        if image_bottoms:
+            fig_bottom_pt = max(image_bottoms)
+        else:
+            # フォールバック: ピクセル行解析
+            mat_scan = fitz.Matrix(scan_scale, scan_scale)
+            pix_scan = page.get_pixmap(matrix=mat_scan, colorspace=fitz.csRGB)
 
-        ratios = pix_to_rows(pix_scan)
-        fig_end_px = find_fig_bottom_px(ratios, header_row_px, caption_row_px)
-        fig_bottom_pt = fig_end_px / scan_scale
+            header_row_px = int(header_y1_pt * scan_scale) + 5
+            caption_row_px = int(caption_y_pt * scan_scale) - 5
+
+            ratios = pix_to_rows(pix_scan)
+            fig_end_px = find_fig_bottom_px(ratios, header_row_px, caption_row_px)
+            fig_bottom_pt = fig_end_px / scan_scale
 
         # 安全装置: 不正な範囲をチェック
         if fig_bottom_pt - fig_top_pt < 20:
